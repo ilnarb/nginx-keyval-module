@@ -169,7 +169,7 @@ ngx_keyval_shm_get_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
     ngx_rbtree_node_t *node;
     ngx_keyval_node_t *kv;
 
-    if (!ctx || !shm || !key || !val) {
+    if (!ctx || !ctx->sh || !ctx->shpool || !shm || !key || !val || !pool) {
         return NGX_ERROR;
     }
 
@@ -217,7 +217,7 @@ ngx_keyval_shm_set_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
     ngx_int_t rc;
     ngx_rbtree_node_t *node;
 
-    if (!ctx || !shm || !key || !val) {
+    if (!ctx || !ctx->sh || !ctx->shpool || !shm || !key || !val) {
         return NGX_ERROR;
     }
 
