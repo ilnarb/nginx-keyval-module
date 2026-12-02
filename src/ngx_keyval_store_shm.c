@@ -11,6 +11,7 @@ ngx_keyval_rbtree_insert_value(ngx_rbtree_node_t *temp,
     ngx_rbtree_node_t *node,
     ngx_rbtree_node_t *sentinel)
 {
+    ngx_int_t rc;
     ngx_rbtree_node_t **p;
     ngx_keyval_node_t *n, *nt;
 
@@ -22,8 +23,8 @@ ngx_keyval_rbtree_insert_value(ngx_rbtree_node_t *temp,
         } else { /* node->key == temp->key */
             n = (ngx_keyval_node_t *) &node->color;
             nt = (ngx_keyval_node_t *) &temp->color;
-            p = (ngx_memn2cmp(n->data, nt->data, n->len, nt->len) < 0)
-        ? &temp->left : &temp->right;
+            rc = ngx_memn2cmp(n->data, nt->data, n->len, nt->len);
+            p = (rc < 0) ? &temp->left : &temp->right;
         }
         if (*p == sentinel) {
             break;
@@ -93,6 +94,16 @@ ngx_keyval_init_zone(ngx_shm_zone_t *shm_zone, void *data)
 
     if (shm_zone->shm.exists) {
         ctx->sh = ctx->shpool->data;
+        if (ctx->sh == NULL) {
+            return NGX_ERROR;
+        }
+
+        /* rbtree "insert" is a process-local function pointer (PIE/ASLR):
+           it is stale after restore from a state file - reinitialize it */
+        ctx->sh->rbtree.insert = ngx_keyval_rbtree_insert_value;
+        /* if zone was restored, slab was re-created, restore zero */
+        ctx->shpool->log_nomem = 0;
+
         return NGX_OK;
     }
 
