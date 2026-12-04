@@ -6,7 +6,7 @@
 #include "ngx_keyval.h"
 
 
-#define NGX_KEYVAL_STORE_VERSION "1"
+#define NGX_KEYVAL_STORE_VERSION "2"
 #define NGX_KEYVAL_SHM_SIGNATURE "keyval-store:" NGX_KEYVAL_STORE_VERSION
 
 ngx_keyval_zone_t *

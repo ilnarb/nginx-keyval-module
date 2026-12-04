@@ -116,6 +116,7 @@ ngx_keyval_init_zone(ngx_shm_zone_t *shm_zone, void *data)
 
     ngx_rbtree_init(&ctx->sh->rbtree, &ctx->sh->sentinel,
                     ngx_keyval_rbtree_insert_value);
+    ngx_queue_init(&ctx->sh->expire_queue);
 
     len = sizeof(" in keyval zone \"\"") + shm_zone->shm.name.len;
 
@@ -163,7 +164,7 @@ ngx_keyval_shm_get_context(ngx_shm_zone_t *shm, ngx_log_t *log)
 
 ngx_int_t
 ngx_keyval_shm_get_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
-    ngx_str_t *key, ngx_str_t *val, ngx_pool_t *pool)
+    ngx_str_t *key, ngx_str_t *val, ngx_pool_t *pool, ngx_log_t *log)
 {
     uint32_t hash;
     ngx_rbtree_node_t *node;
@@ -189,6 +190,7 @@ ngx_keyval_shm_get_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
     if (kv->expires_at != 0
         && (ngx_msec_int_t) (ngx_current_msec - kv->expires_at) >= 0)
     {
+        ngx_queue_remove(&kv->queue);
         ngx_rbtree_delete(&ctx->sh->rbtree, node);
         ngx_slab_free_locked(ctx->shpool, node);
         ngx_shmtx_unlock(&ctx->shpool->mutex);
@@ -213,9 +215,11 @@ ngx_keyval_shm_set_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
     ngx_str_t *key, ngx_str_t *val, ngx_log_t *log)
 {
     uint32_t hash;
-    size_t n;
+    size_t n, tries;
     ngx_int_t rc;
-    ngx_rbtree_node_t *node;
+    ngx_rbtree_node_t *node, *node_victim;
+    ngx_keyval_node_t *kv, *kvn;
+    ngx_queue_t *q;
 
     if (!ctx || !ctx->sh || !ctx->shpool || !shm || !key || !val) {
         return NGX_ERROR;
@@ -227,6 +231,10 @@ ngx_keyval_shm_set_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
 
     node = ngx_keyval_rbtree_lookup(&ctx->sh->rbtree, key, hash);
     if (node != NULL) {
+        kv = (ngx_keyval_node_t *) &node->color;
+        if (kv->expires_at != 0) {
+            ngx_queue_remove(&kv->queue);
+        }
         ngx_rbtree_delete(&ctx->sh->rbtree, node);
         ngx_slab_free_locked(ctx->shpool, node);
     }
@@ -237,12 +245,44 @@ ngx_keyval_shm_set_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
         + val->len;
 
     node = ngx_slab_alloc_locked(ctx->shpool, n);
+
+    tries = 0;
+    if (node == NULL && ctx->ttl) {
+        /* zone is full: evict expired entries (earliest first) and retry */
+        while (node == NULL && tries < 10
+            && !ngx_queue_empty(&ctx->sh->expire_queue))
+        {
+            tries++;
+
+            q = ngx_queue_head(&ctx->sh->expire_queue);
+            kvn = ngx_queue_data(q, ngx_keyval_node_t, queue);
+
+            if (kvn->expires_at == 0
+                || (ngx_msec_int_t) (ngx_current_msec - kvn->expires_at) < 0)
+            {
+                break; /* head not expired yet, nothing to evict */
+            }
+
+            node_victim = (ngx_rbtree_node_t *)
+                ((u_char *) kvn - offsetof(ngx_rbtree_node_t, color));
+
+            ngx_queue_remove(q);
+            ngx_rbtree_delete(&ctx->sh->rbtree, node_victim);
+            ngx_slab_free_locked(ctx->shpool, node_victim);
+
+            node = ngx_slab_alloc_locked(ctx->shpool, n);
+        }
+    }
+
     if (node == NULL) {
-        ngx_log_error(NGX_LOG_ERR, log, 0,
-                      "keyval: failed to allocate slab");
+        if (tries) {
+            ngx_log_error(NGX_LOG_ERR, log, 0,
+                "keyval: failed to allocate slab after %uz evictions", tries);
+        } else {
+            ngx_log_error(NGX_LOG_ERR, log, 0, "keyval: failed to allocate slab");
+        }
         rc = NGX_ERROR;
     } else {
-        ngx_keyval_node_t *kv;
         kv = (ngx_keyval_node_t *) &node->color;
 
         node->key = hash;
@@ -254,6 +294,11 @@ ngx_keyval_shm_set_data(ngx_keyval_shm_ctx_t *ctx, ngx_shm_zone_t *shm,
         kv->expires_at = ctx->ttl ? (ngx_current_msec + ctx->ttl * 1000) : 0;
 
         ngx_rbtree_insert(&ctx->sh->rbtree, node);
+
+        if (kv->expires_at != 0) {
+            /* uniform zone TTL: insertion order == expiry order */
+            ngx_queue_insert_tail(&ctx->sh->expire_queue, &kv->queue);
+        }
 
         rc = NGX_OK;
     }
