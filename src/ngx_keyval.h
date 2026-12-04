@@ -27,12 +27,14 @@ typedef struct {
     size_t      len;
     size_t      size;
     ngx_msec_t  expires_at;
+    ngx_queue_t queue;
     u_char      data[1];
 } ngx_keyval_node_t;
 
 typedef struct {
     ngx_rbtree_t       rbtree;
     ngx_rbtree_node_t  sentinel;
+    ngx_queue_t        expire_queue;
 } ngx_keyval_sh_t;
 
 typedef struct {
@@ -130,7 +132,8 @@ ngx_int_t ngx_keyval_init_zone_none(ngx_shm_zone_t *shm_zone, void *data);
 ngx_keyval_shm_ctx_t *ngx_keyval_shm_get_context(ngx_shm_zone_t *shm,
     ngx_log_t *log);
 ngx_int_t ngx_keyval_shm_get_data(ngx_keyval_shm_ctx_t *ctx,
-    ngx_shm_zone_t *shm, ngx_str_t *key, ngx_str_t *val, ngx_pool_t *pool);
+    ngx_shm_zone_t *shm, ngx_str_t *key, ngx_str_t *val, ngx_pool_t *pool,
+    ngx_log_t *log);
 ngx_int_t ngx_keyval_shm_set_data(ngx_keyval_shm_ctx_t *ctx,
     ngx_shm_zone_t *shm, ngx_str_t *key, ngx_str_t *val, ngx_log_t *log);
 
